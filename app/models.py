@@ -67,3 +67,15 @@ class Usage(Base):
     __table_args__ = (UniqueConstraint("tenant_id", "user_id", "day"),)
     
     
+from pgvector.sqlalchemy import Vector
+
+
+class Chunks(Base):
+    __tablename__ = "chunks"
+    id = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id = mapped_column(String(36), ForeignKey("tenants.id"), nullable=False, index=True)
+    document_id = mapped_column(String(36), ForeignKey("documents.id"), nullable=False, index=True)
+    chunk_index = mapped_column(Integer, nullable=False)       # order within doc
+    text = mapped_column(Text, nullable=False)
+    page_no = mapped_column(Integer, nullable=True)            # for citations
+    embedding = mapped_column(Vector(1536), nullable=False)     # ← the magic column
