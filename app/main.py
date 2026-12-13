@@ -7,7 +7,10 @@ from app.models import Tenant
 
 from app.routes_document import router as docs_router
 
+from app.routes_chat import router as chat_router
+
 app = FastAPI(title="DocChat API")
+app.include_router(chat_router)
 
 app.include_router(auth_router)      # ← merges auth routes into main app
 app.include_router(docs_router)

@@ -1,6 +1,6 @@
 from typing import Any , Literal
 from pydantic import BaseModel
-import openai
+from sentence_transformers import SentenceTransformer
 from arq.connections import RedisSettings
 
 from app.db import SessionLocal
@@ -17,12 +17,10 @@ from dotenv import load_dotenv
 load_dotenv() 
 
 async def startup(ctx):
-    ctx["openai"] = openai.AsyncOpenAI()
+    ctx["embedder"] = SentenceTransformer("all-MiniLM-L6-v2")
 
 async def shutdown(ctx):
-    if "openai" in ctx:
-        await ctx["openai"].close()
-
+    pass
 async def process_document(ctx , document_id):
     db = SessionLocal()
     try :
@@ -44,7 +42,10 @@ async def process_document(ctx , document_id):
 
             text = parse_file (doc.file_path)    #1
             pieces = chunk_text (text , size = 800 ) #2
-            vectors = [[random.random() for _ in range(1536)] for _ in pieces] #4
+            vectors = ctx["embedder"].encode(
+            pieces,
+            normalize_embeddings=True,     # unit-length vectors → clean cosine similarity
+            ).tolist() #4
   
             #5
             for i, (piece, vec) in enumerate(zip(pieces, vectors)):

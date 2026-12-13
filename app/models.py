@@ -78,4 +78,5 @@ class Chunks(Base):
     chunk_index = mapped_column(Integer, nullable=False)       # order within doc
     text = mapped_column(Text, nullable=False)
     page_no = mapped_column(Integer, nullable=True)            # for citations
-    embedding = mapped_column(Vector(1536), nullable=False)     # ← the magic column
+    # line 81: 1536 → 384
+    embedding = mapped_column(Vector(384), nullable=False)     # ← the magic column
