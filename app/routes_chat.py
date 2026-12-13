@@ -6,6 +6,8 @@ from app.db import get_db
 from app.models import Tenant
 from app.auth import get_current_tenant
 from app.retrieval import retrieve
+from app.reranker import rerank
+from app.llm import generate_answer
 
 router = APIRouter()
 
@@ -18,5 +20,18 @@ def chat_query(
     tenant: Tenant = Depends(get_current_tenant),
     db: Session = Depends(get_db),
 ):
-    results = retrieve(db, tenant.id, payload.query, top_k=5)
-    return {"results": results}
+    hits = retrieve(db, tenant.id, payload.query, top_k=20)
+    top = rerank(payload.query, hits, top_k=5)
+    result = generate_answer(payload.query, top)
+
+    valid = [c for c in result.get("citations", []) if 1 <= c <= len(top)]
+    if not valid and "not found" not in result.get("answer", "").lower():
+        return {"answer": "Could not verify answer — try rephrasing.", "citations": []}
+
+    return {
+        "answer": result["answer"],
+        "citations": [
+            {"chunk_id": top[c - 1]["id"], "text": top[c - 1]["text"][:150]}
+            for c in valid
+        ],
+    }
