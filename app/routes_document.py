@@ -93,3 +93,27 @@ def delete_document(
             os.remove(file_path)
 
     return {"deleted": document_id}
+from datetime import datetime
+
+
+@router.get("/documents")
+def list_documents(
+    tenant: Tenant = Depends(get_current_tenant),
+    db: Session = Depends(get_db),
+):
+    docs = (
+        db.query(Documents)
+        .filter(Documents.tenant_id == tenant.id)
+        .order_by(Documents.created_at.desc())
+        .all()
+    )
+    return [
+        {
+            "id": str(d.id),
+            "file_name": d.file_name,
+            "size_bytes": d.size_bytes,
+            "status": d.status,
+            "created_at": d.created_at.isoformat() if d.created_at else None,
+        }
+        for d in docs
+    ]
