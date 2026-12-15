@@ -26,7 +26,8 @@ def test_two_signups_get_different_keys(client):
 
 def test_whoami_without_key_is_rejected(client):
     r = client.get("/whoami")
-    assert r.status_code == 422          # required header missing
+    assert r.status_code == 401          # no credentials at all
+    assert "Missing credentials" in r.json()["detail"]
 
 
 def test_whoami_with_bad_key_is_401(client):

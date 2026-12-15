@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models import Tenant, Chats, Messages
-from app.auth import get_current_tenant
+from app.auth import AuthContext, get_auth_context
 from app.retrieval import retrieve
 from app.reranker import rerank
 from app.llm import generate_answer
@@ -21,9 +21,13 @@ class QueryIn(BaseModel):
     chat_id: str | None = None          # null → start a new chat
 
 
-def _get_chat(db, chat_id: str, tenant_id: str) -> Chats:
+def _get_chat(db, chat_id: str, ctx: AuthContext) -> Chats:
     chat = db.get(Chats, chat_id)
-    if not chat or chat.tenant_id != tenant_id:      # isolation: 404, not 403
+    # isolation: not yours → 404, never 403 (don't leak existence)
+    if not chat or chat.tenant_id != ctx.tenant.id:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    # a logged-in user only sees their own chats, even inside the tenant
+    if ctx.user and chat.user_id and chat.user_id != ctx.user.id:
         raise HTTPException(status_code=404, detail="Chat not found")
     return chat
 
@@ -31,17 +35,20 @@ def _get_chat(db, chat_id: str, tenant_id: str) -> Chats:
 @router.post("/chat/query")
 def chat_query(
     payload: QueryIn,
-    tenant: Tenant = Depends(get_current_tenant),
+    ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
-    if not check_quota(db, tenant.id, None, limit=100):
+    tenant, user = ctx.tenant, ctx.user
+    user_id = user.id if user else None
+
+    if not check_quota(db, tenant.id, user_id, limit=100):
         raise HTTPException(status_code=429, detail="Daily query limit reached (100/day)")
 
     # ── resolve chat (reuse or create) ───────────────────────────────
     if payload.chat_id:
-        chat = _get_chat(db, payload.chat_id, tenant.id)
+        chat = _get_chat(db, payload.chat_id, ctx)
     else:
-        chat = Chats(tenant_id=tenant.id, title=payload.query[:60])
+        chat = Chats(tenant_id=tenant.id, user_id=user_id, title=payload.query[:60])
         db.add(chat)
         db.commit()
         db.refresh(chat)
@@ -81,7 +88,7 @@ def chat_query(
         content=answer,
         citations=json.dumps(citations),
     ))
-    record_usage(db, tenant.id, None, tokens=0)
+    record_usage(db, tenant.id, user_id, tokens=0)
     db.commit()
 
     return {
@@ -94,15 +101,14 @@ def chat_query(
 
 @router.get("/chats")
 def list_chats(
-    tenant: Tenant = Depends(get_current_tenant),
+    ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
-    chats = (
-        db.query(Chats)
-        .filter(Chats.tenant_id == tenant.id)
-        .order_by(Chats.created_at.desc())
-        .all()
-    )
+    query = db.query(Chats).filter(Chats.tenant_id == ctx.tenant.id)
+    if ctx.user:                       # JWT → only this user's conversations
+        query = query.filter(Chats.user_id == ctx.user.id)
+
+    chats = query.order_by(Chats.created_at.desc()).all()
     return [
         {
             "id": str(c.id),
@@ -119,10 +125,10 @@ def list_chats(
 @router.get("/chats/{chat_id}/messages")
 def get_messages(
     chat_id: str,
-    tenant: Tenant = Depends(get_current_tenant),
+    ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
-    chat = _get_chat(db, chat_id, tenant.id)
+    chat = _get_chat(db, chat_id, ctx)
     msgs = (
         db.query(Messages)
         .filter(Messages.chat_id == chat.id)
@@ -144,10 +150,10 @@ def get_messages(
 @router.delete("/chats/{chat_id}")
 def delete_chat(
     chat_id: str,
-    tenant: Tenant = Depends(get_current_tenant),
+    ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
-    chat = _get_chat(db, chat_id, tenant.id)
+    chat = _get_chat(db, chat_id, ctx)
     db.delete(chat)                 # ON DELETE CASCADE → messages go too
     db.commit()
     return {"deleted": chat_id}

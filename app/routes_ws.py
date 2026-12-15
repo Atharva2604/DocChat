@@ -6,7 +6,8 @@ import hashlib
 import redis.asyncio as redis
 
 from app.db import SessionLocal
-from app.models import Tenant, Documents
+from app.models import Tenant, Documents, User
+from app.security import decode_access_token
 
 router = APIRouter()
 
@@ -17,19 +18,37 @@ def _hash_key(api_key: str) -> str:
     return hashlib.sha256(api_key.encode()).hexdigest()
 
 
+def _resolve_tenant(db, query_params) -> Tenant | None:
+    """
+    Two ways in — browsers cannot set WS headers, so both ride on the query
+    string:  ?api_key=dc_live_…   or   ?token=<jwt>
+    """
+    token = query_params.get("token")
+    if token:
+        try:
+            payload = decode_access_token(token)
+        except Exception:
+            return None
+        user = db.get(User, payload.get("sub", ""))
+        tenant = db.get(Tenant, payload.get("tenant", ""))
+        if not user or not tenant or user.tenant_id != tenant.id:
+            return None
+        return tenant
+
+    api_key = query_params.get("api_key")
+    if api_key:
+        return db.query(Tenant).filter(Tenant.key_hash == _hash_key(api_key)).first()
+
+    return None
+
+
 @router.websocket("/ws/documents/{document_id}")
 async def job_progress(websocket: WebSocket, document_id: str):
     await websocket.accept()
 
-    # AUTH: key from query param (browsers can't set WS headers)
-    api_key = websocket.query_params.get("api_key")
-    if not api_key:
-        await websocket.close(code=4401)
-        return
-
     db = SessionLocal()
     try:
-        tenant = db.query(Tenant).filter(Tenant.key_hash == _hash_key(api_key)).first()
+        tenant = _resolve_tenant(db, websocket.query_params)
         if not tenant:
             await websocket.close(code=4401)
             return
@@ -82,5 +101,8 @@ async def job_progress(websocket: WebSocket, document_id: str):
         except Exception:
             pass
     finally:
-        await pubsub.unsubscribe(channel)
-        await pubsub.aclose()
+        try:
+            await pubsub.unsubscribe(channel)
+            await pubsub.aclose()
+        except Exception:
+            pass            # never mask the original error

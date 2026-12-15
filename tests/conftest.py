@@ -113,3 +113,37 @@ def fake_pool(monkeypatch):
 
     monkeypatch.setattr("app.routes_document.get_pool", _get_pool)
     return pool
+
+
+# ── fake RAG pipeline ───────────────────────────────────────────────────────
+HITS = [
+    {"id": "chunk-1", "document_id": "d1", "chunk_index": 0, "text": "My CGPA is 3.8", "page_no": 1},
+    {"id": "chunk-2", "document_id": "d1", "chunk_index": 1, "text": "I know Python", "page_no": 2},
+]
+
+
+@pytest.fixture()
+def pipeline(monkeypatch):
+    """Replace retrieval + LLM with controllable fakes (free, instant, deterministic)."""
+    state = {"answer": "Your CGPA is 3.8", "citations": [1], "source": "context"}
+
+    monkeypatch.setattr("app.routes_chat.build_catalog", lambda db, tid: "TOTAL_DOCUMENTS: 1")
+    monkeypatch.setattr("app.routes_chat.retrieve", lambda db, tid, q, top_k=20: list(HITS))
+    monkeypatch.setattr("app.routes_chat.rerank", lambda q, hits, top_k=5: hits[:top_k])
+    monkeypatch.setattr(
+        "app.routes_chat.generate_answer",
+        lambda q, chunks, catalog="": dict(state),
+    )
+    return state
+
+
+def bearer(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def register(client, tenant="acme", email="owner@acme.com", password="password123"):
+    """POST /auth/register → Response"""
+    return client.post(
+        "/auth/register",
+        json={"tenant_name": tenant, "email": email, "password": password},
+    )
