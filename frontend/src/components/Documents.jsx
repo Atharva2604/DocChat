@@ -3,10 +3,11 @@ import {
   connectDocumentSocket,
   deleteDocument,
   listDocuments,
-  uploadDocument,
+  uploadDocuments,
 } from "../api.js";
 
 const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".txt"];
+const MAX_FILES = 5;
 const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 
 const STEPPER_STAGES = [
@@ -44,15 +45,22 @@ function getFileExt(name = "") {
   return idx >= 0 ? name.slice(idx + 1).toLowerCase() : "doc";
 }
 
-function validateFile(file) {
-  if (!file) return "No file selected.";
-  const lower = file.name.toLowerCase();
-  const validExt = ACCEPTED_EXTENSIONS.some((ext) => lower.endsWith(ext));
-  if (!validExt) {
-    return "Unsupported file type. Only .pdf, .docx, and .txt files are allowed.";
+function validateFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (files.length === 0) return "No files selected.";
+  if (files.length > MAX_FILES) {
+    return "Up to 5 files at once";
   }
-  if (file.size > MAX_BYTES) {
-    return "File exceeds the 10 MB maximum size limit.";
+
+  for (const file of files) {
+    const lower = file.name.toLowerCase();
+    const validExt = ACCEPTED_EXTENSIONS.some((ext) => lower.endsWith(ext));
+    if (!validExt) {
+      return `Unsupported file type: ${file.name}. Only .pdf, .docx, and .txt files are allowed.`;
+    }
+    if (file.size > MAX_BYTES) {
+      return `File exceeds the 10 MB maximum size limit: ${file.name}`;
+    }
   }
   return "";
 }
@@ -103,6 +111,8 @@ export default function Documents({ apiKey, onAuthError, onNotify }) {
   const [loadingList, setLoadingList] = useState(true);
   const [listError, setListError] = useState("");
   const [uploadError, setUploadError] = useState("");
+  const [rateLimitBanner, setRateLimitBanner] = useState("");
+  const [uploadSummary, setUploadSummary] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -235,9 +245,11 @@ export default function Documents({ apiKey, onAuthError, onNotify }) {
     socketsRef.current[documentId] = cleanup;
   }
 
-  async function handleFileSelected(file) {
-    if (!file) return;
-    const validationErr = validateFile(file);
+  async function handleFilesSelected(fileList) {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+
+    const validationErr = validateFiles(files);
     if (validationErr) {
       setUploadError(validationErr);
       return;
@@ -248,33 +260,83 @@ export default function Documents({ apiKey, onAuthError, onNotify }) {
     uploadAbortRef.current = controller;
 
     setUploadError("");
+    setRateLimitBanner("");
     setUploading(true);
 
     try {
-      const result = await uploadDocument(apiKey, file, controller.signal);
-      const docId = result.document_id;
+      const data = await uploadDocuments(apiKey, files, controller.signal);
+      const results = Array.isArray(data?.results) ? data.results : [];
+      const uploadedCount = Number(data?.uploaded ?? 0);
+      const duplicateCount = Number(data?.duplicates ?? 0);
+      const remainingSlots = Number(data?.remaining_slots ?? 0);
 
-      // Insert optimistic card immediately and connect WebSocket without delay
-      const optimisticDoc = {
-        id: docId,
-        file_name: file.name,
-        size_bytes: file.size,
-        status: result.status || "pending",
-        created_at: new Date().toISOString(),
-      };
+      setUploadSummary({
+        uploaded: uploadedCount,
+        duplicates: duplicateCount,
+        remaining_slots: remainingSlots,
+      });
 
-      setDocuments((prev) => [optimisticDoc, ...prev.filter((d) => d.id !== docId)]);
-      setLiveState((prev) => ({
-        ...prev,
-        [docId]: { step: 0, stage: "uploaded", embeddingProgress: null, error: "" },
+      const fileSizeByName = new Map(files.map((f) => [f.name, f.size]));
+      const nowIso = new Date().toISOString();
+      const batchStamp = Date.now();
+
+      const newCards = results.map((item, idx) => ({
+        id: item.document_id,
+        clientKey: item.warning
+          ? `${item.document_id}-dup-${batchStamp}-${idx}`
+          : item.document_id,
+        file_name: item.file_name,
+        size_bytes: fileSizeByName.get(item.file_name) ?? 0,
+        status: item.status || "pending",
+        warning: item.warning || null,
+        created_at: nowIso,
       }));
 
-      attachSocket(docId);
-      onNotify(`Uploaded ${file.name}. Tracking live progress...`, "success");
+      setDocuments((prev) => {
+        const nonWarnIds = new Set(
+          newCards.filter((c) => !c.warning).map((c) => c.id)
+        );
+        return [...newCards, ...prev.filter((d) => !nonWarnIds.has(d.id))];
+      });
+
+      setLiveState((prev) => {
+        const next = { ...prev };
+        for (const card of newCards) {
+          if (!card.warning) {
+            next[card.id] = {
+              step: 0,
+              stage: "uploaded",
+              embeddingProgress: null,
+              error: "",
+            };
+          }
+        }
+        return next;
+      });
+
+      // Open WebSockets ONLY for non-warning items (duplicates already finished)
+      for (const card of newCards) {
+        if (!card.warning) {
+          attachSocket(card.id);
+        }
+      }
+
+      if (uploadedCount > 0) {
+        onNotify(
+          `Uploaded ${uploadedCount} ${uploadedCount === 1 ? "file" : "files"}. Tracking live progress...`,
+          "success"
+        );
+      } else if (duplicateCount > 0) {
+        onNotify("Duplicate content detected — existing document reused.", "warning");
+      }
     } catch (err) {
       if (err.name === "AbortError") return;
       if (err.isAuthError) {
         onAuthError(err.message);
+        return;
+      }
+      if (err.isRateLimit) {
+        setRateLimitBanner(err.detail || err.message);
         return;
       }
       setUploadError(err.message || "Upload failed.");
@@ -323,8 +385,8 @@ export default function Documents({ apiKey, onAuthError, onNotify }) {
   function handleDrop(e) {
     e.preventDefault();
     setIsDragging(false);
-    const file = e.dataTransfer?.files?.[0];
-    if (file) handleFileSelected(file);
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) handleFilesSelected(files);
   }
 
   return (
@@ -369,10 +431,11 @@ export default function Documents({ apiKey, onAuthError, onNotify }) {
         <input
           ref={fileInputRef}
           type="file"
+          multiple
           accept=".pdf,.docx,.txt"
           style={{ display: "none" }}
-          onChange={(e) => handleFileSelected(e.target.files?.[0])}
-          aria-label="Choose document file"
+          onChange={(e) => handleFilesSelected(e.target.files)}
+          aria-label="Choose document files"
         />
         <div className="dropzone-icon">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -383,13 +446,36 @@ export default function Documents({ apiKey, onAuthError, onNotify }) {
         </div>
         <div>
           <div className="h3-title">
-            {uploading ? "Uploading document..." : "Drop a file here, or click to browse"}
+            {uploading ? "Uploading documents..." : "Drop up to 5 files here, or click to browse"}
           </div>
           <p className="caption" style={{ marginTop: "4px" }}>
-            Supports PDF, DOCX, and TXT · Maximum size 10 MB
+            Supports PDF, DOCX, and TXT · Up to 5 files at once · Max 10 MB per file
           </p>
         </div>
       </div>
+
+      {rateLimitBanner && (
+        <div className="clay-alert clay-alert-card clay-alert--warning" role="alert">
+          <span className="clay-alert-icon">!</span>
+          <span>{rateLimitBanner}</span>
+        </div>
+      )}
+
+      {uploadSummary && (
+        <div className="clay-alert clay-alert--success" role="status" aria-live="polite">
+          <span className="clay-alert-icon">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+          </span>
+          <span className="mono">
+            {uploadSummary.uploaded} uploaded · {uploadSummary.duplicates}{" "}
+            {uploadSummary.duplicates === 1 ? "duplicate" : "duplicates"} ·{" "}
+            {uploadSummary.remaining_slots}{" "}
+            {uploadSummary.remaining_slots === 1 ? "slot" : "slots"} left
+          </span>
+        </div>
+      )}
 
       {uploadError && (
         <div className="clay-alert clay-alert--error" role="alert">
@@ -445,17 +531,18 @@ export default function Documents({ apiKey, onAuthError, onNotify }) {
       ) : (
         <div className="docs-grid">
           {documents.map((doc, index) => {
-            const live = liveState[doc.id];
+            const live = !doc.warning ? liveState[doc.id] : null;
             const isRemoving = Boolean(deletingIds[doc.id]);
             const isJustReady = Boolean(live?.justReady);
             const showStepper =
-              doc.status === "pending" ||
-              doc.status === "processing" ||
-              Boolean(live);
+              !doc.warning &&
+              (doc.status === "pending" ||
+                doc.status === "processing" ||
+                Boolean(live));
 
             return (
               <article
-                key={doc.id}
+                key={doc.clientKey || doc.id}
                 tabIndex={0}
                 className={`clay-card doc-card ${isJustReady ? "is-just-ready" : ""} ${
                   isRemoving ? "is-removing" : ""
@@ -478,6 +565,9 @@ export default function Documents({ apiKey, onAuthError, onNotify }) {
                   </div>
 
                   <div className="doc-actions">
+                    {doc.warning && (
+                      <span className="status-pill status-warning">warning</span>
+                    )}
                     <span className={`status-pill status-${doc.status}`}>
                       {doc.status}
                     </span>
@@ -513,6 +603,13 @@ export default function Documents({ apiKey, onAuthError, onNotify }) {
                     )}
                   </div>
                 </div>
+
+                {doc.warning && (
+                  <div className="clay-alert clay-alert-card clay-alert--warning" role="status">
+                    <span className="clay-alert-icon">!</span>
+                    <span>{doc.warning}</span>
+                  </div>
+                )}
 
                 {showStepper && (
                   <DocumentStepper status={doc.status} progress={live} />

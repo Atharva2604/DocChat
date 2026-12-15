@@ -8,12 +8,16 @@ from app.db import get_db
 from app.models import Tenant, Documents
 from app.auth import get_current_tenant
 
-from pathlib import Path
-
 from arq import create_pool
 from arq.connections import RedisSettings
 
 router = APIRouter()
+
+MAX_FILES_PER_UPLOAD = 5        # files in ONE request
+MAX_DOCS_PER_TENANT = 100       # total files per tenant
+MAX_SIZE = 10 * 1024 * 1024     # 10 mb per file
+ALLOWED_EXT = {"pdf", "docx", "txt"}
+
 _pool = None
 
 
@@ -25,75 +29,106 @@ async def get_pool():
 
 
 @router.post("/documents")
-async def upload_file(
-    file: UploadFile = File(),
+async def upload_files(
+    files: list[UploadFile] = File(...),
     tenant: Tenant = Depends(get_current_tenant),
     db: Session = Depends(get_db),
 ):
-    contents = await file.read()
-    ext = file.filename.rsplit(".", 1)[-1].lower()
-    if ext not in {"pdf", "docx", "txt"}:            # only these are valid
-        raise HTTPException(status_code=415, detail="Unsupported file type")
-    if len(contents) > 10 * 1024 * 1024:             # max 10 mb
-        raise HTTPException(status_code=413, detail="File too large")
-    sha = hashlib.sha256(contents).hexdigest()
+    # ── 1. batch size ────────────────────────────────────────────────
+    if not 1 <= len(files) <= MAX_FILES_PER_UPLOAD:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Upload 1 to {MAX_FILES_PER_UPLOAD} files at once (got {len(files)})",
+        )
 
-    existing = db.query(Documents).filter(
-        Documents.tenant_id == tenant.id,
-        Documents.sha256 == sha
-    ).first()
-    if existing:
-        return {"document_id": str(existing.id), "status": existing.status}
+    # ── 2. read once + validate every file BEFORE touching disk ──────
+    payloads = []                                  # (filename, ext, bytes)
+    for f in files:
+        name = f.filename or "unnamed"
+        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        if ext not in ALLOWED_EXT:
+            raise HTTPException(status_code=415, detail=f"Unsupported file type: {name}")
 
-    os.makedirs("uploads", exist_ok=True)
-    file_path = os.path.join("uploads", f"{sha}.{ext}")
-    with open(file_path, "wb") as f:
-        f.write(contents)
+        data = await f.read()
+        if len(data) > MAX_SIZE:
+            raise HTTPException(status_code=413, detail=f"File too large: {name}")
+        if len(data) == 0:
+            raise HTTPException(status_code=400, detail=f"Empty file: {name}")
 
-    doc = Documents(
-        tenant_id=tenant.id,
-        file_name=file.filename,
-        file_path=file_path,
-        sha256=sha,
-        size_bytes=len(contents),
-        status="pending",
-    )
-    db.add(doc)
-    db.commit()
-    db.refresh(doc)
+        payloads.append((name, ext, data))
 
+    # ── 3. total document cap ────────────────────────────────────────
+    used = db.query(Documents).filter(Documents.tenant_id == tenant.id).count()
+    free = MAX_DOCS_PER_TENANT - used
+    if free <= 0:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Document limit reached ({MAX_DOCS_PER_TENANT} files)",
+        )
+    if len(payloads) > free:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Only {free} of {MAX_DOCS_PER_TENANT} slots left — remove some files first",
+        )
+
+    # ── 4. process each file ─────────────────────────────────────────
     pool = await get_pool()
-    await pool.enqueue_job("process_document", str(doc.id))
+    results = []
+    uploaded = 0
+    duplicates = 0
 
-    return {"document_id": str(doc.id), "status": doc.status}
+    for name, ext, data in payloads:
+        sha = hashlib.sha256(data).hexdigest()
 
+        # duplicate → WARN, don't re-upload
+        dup = (
+            db.query(Documents)
+            .filter(Documents.tenant_id == tenant.id, Documents.sha256 == sha)
+            .first()
+        )
+        if dup:
+            duplicates += 1
+            results.append({
+                "file_name": name,
+                "document_id": str(dup.id),
+                "status": dup.status,
+                "warning": f"Duplicate content — already uploaded as '{dup.file_name}'",
+            })
+            continue
 
-@router.delete("/documents/{document_id}")
-def delete_document(
-    document_id: str,
-    tenant: Tenant = Depends(get_current_tenant),
-    db: Session = Depends(get_db),
-):
-    doc = db.query(Documents).filter(
-        Documents.id == document_id,
-        Documents.tenant_id == tenant.id,        # isolation: not yours → 404
-    ).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Document not found")
+        os.makedirs("uploads", exist_ok=True)
+        file_path = os.path.join("uploads", f"{sha}.{ext}")
+        with open(file_path, "wb") as fh:
+            fh.write(data)
 
-    file_path = doc.file_path
+        doc = Documents(
+            tenant_id=tenant.id,
+            file_name=name,
+            file_path=file_path,
+            sha256=sha,
+            size_bytes=len(data),
+            status="pending",
+        )
+        db.add(doc)
+        db.commit()
+        db.refresh(doc)
 
-    db.delete(doc)          # PG ON DELETE CASCADE → chunks go too
-    db.commit()
+        await pool.enqueue_job("process_document", str(doc.id))
 
-    # only remove file if no other doc shares the same sha256
-    if file_path and os.path.exists(file_path):
-        still_used = db.query(Documents).filter(Documents.file_path == file_path).first()
-        if not still_used:
-            os.remove(file_path)
+        uploaded += 1
+        results.append({
+            "file_name": name,
+            "document_id": str(doc.id),
+            "status": doc.status,
+            "warning": None,
+        })
 
-    return {"deleted": document_id}
-from datetime import datetime
+    return {
+        "results": results,
+        "uploaded": uploaded,
+        "duplicates": duplicates,
+        "remaining_slots": MAX_DOCS_PER_TENANT - used - uploaded,
+    }
 
 
 @router.get("/documents")
@@ -113,7 +148,39 @@ def list_documents(
             "file_name": d.file_name,
             "size_bytes": d.size_bytes,
             "status": d.status,
+            "error": d.error,
             "created_at": d.created_at.isoformat() if d.created_at else None,
         }
         for d in docs
     ]
+
+
+@router.delete("/documents/{document_id}")
+def delete_document(
+    document_id: str,
+    tenant: Tenant = Depends(get_current_tenant),
+    db: Session = Depends(get_db),
+):
+    doc = (
+        db.query(Documents)
+        .filter(
+            Documents.id == document_id,
+            Documents.tenant_id == tenant.id,        # isolation: not yours → 404
+        )
+        .first()
+    )
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    file_path = doc.file_path
+
+    db.delete(doc)          # PG ON DELETE CASCADE → chunks go too
+    db.commit()
+
+    # only remove the file if no other doc shares the same bytes
+    if file_path and os.path.exists(file_path):
+        still_used = db.query(Documents).filter(Documents.file_path == file_path).first()
+        if not still_used:
+            os.remove(file_path)
+
+    return {"deleted": document_id}

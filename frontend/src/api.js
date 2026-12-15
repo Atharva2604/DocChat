@@ -32,7 +32,7 @@ function mapHttpError(status, detail) {
     return "Unsupported file type. Please upload a .pdf, .docx, or .txt file.";
   }
   if (status === 429) {
-    return "Daily query limit reached (100/day).";
+    return detail || "Daily query limit reached (100/day).";
   }
   if (status >= 500) {
     return "The server encountered an error. Please try again in a moment.";
@@ -103,9 +103,11 @@ export async function listDocuments(apiKey, signal) {
   });
 }
 
-export async function uploadDocument(apiKey, file, signal) {
+export async function uploadDocuments(apiKey, files, signal) {
   const formData = new FormData();
-  formData.append("file", file);
+  for (const file of files) {
+    formData.append("files", file);
+  }
   return request("/documents", {
     method: "POST",
     apiKey,
@@ -123,11 +125,35 @@ export async function deleteDocument(apiKey, documentId, signal) {
   });
 }
 
-export async function queryChat(apiKey, query, signal) {
+export async function queryChat(apiKey, query, chatId = null, signal) {
   return request("/chat/query", {
     method: "POST",
     apiKey,
-    body: { query },
+    body: { query, chat_id: chatId || null },
+    signal,
+  });
+}
+
+export async function listChats(apiKey, signal) {
+  return request("/chats", {
+    method: "GET",
+    apiKey,
+    signal,
+  });
+}
+
+export async function getChatMessages(apiKey, chatId, signal) {
+  return request(`/chats/${encodeURIComponent(chatId)}/messages`, {
+    method: "GET",
+    apiKey,
+    signal,
+  });
+}
+
+export async function deleteChat(apiKey, chatId, signal) {
+  return request(`/chats/${encodeURIComponent(chatId)}`, {
+    method: "DELETE",
+    apiKey,
     signal,
   });
 }

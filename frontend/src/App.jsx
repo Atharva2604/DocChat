@@ -85,6 +85,7 @@ export default function App() {
   function handleClearAuth(reason = "") {
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(STORAGE_TENANT);
+    localStorage.removeItem("docchat_active_chat_id");
     setApiKey("");
     setTenant("");
     setConfirmReset(false);

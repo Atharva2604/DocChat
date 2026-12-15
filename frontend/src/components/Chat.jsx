@@ -1,11 +1,30 @@
 import React, { useEffect, useRef, useState } from "react";
-import { queryChat } from "../api.js";
+import {
+  deleteChat,
+  getChatMessages,
+  listChats,
+  queryChat,
+} from "../api.js";
+
+const ACTIVE_CHAT_STORAGE_KEY = "docchat_active_chat_id";
 
 const SUGGESTED_QUESTIONS = [
   "Summarize the main points of my documents.",
   "What key dates, numbers, or metrics are mentioned?",
   "What are the main conclusions or recommendations?",
 ];
+
+function formatChatTime(iso) {
+  if (!iso) return "";
+  try {
+    return new Date(iso).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+    });
+  } catch {
+    return "";
+  }
+}
 
 /**
  * Renders assistant answer text with clickable superscript citation badges [1], [2].
@@ -80,7 +99,17 @@ function AnswerWithCitations({ text, citations, selectedCitationKey, messageId, 
 }
 
 export default function Chat({ apiKey, onAuthError, onNotify }) {
+  const [chats, setChats] = useState([]);
+  const [loadingChats, setLoadingChats] = useState(true);
+  const [chatsError, setChatsError] = useState("");
+  const [confirmDeleteChatId, setConfirmDeleteChatId] = useState(null);
+
+  const [chatId, setChatId] = useState(
+    () => localStorage.getItem(ACTIVE_CHAT_STORAGE_KEY) || null
+  );
   const [messages, setMessages] = useState([]);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [rateLimited, setRateLimited] = useState(false);
@@ -89,27 +118,133 @@ export default function Chat({ apiKey, onAuthError, onNotify }) {
   const [queriesThisSession, setQueriesThisSession] = useState(0);
 
   const transcriptEndRef = useRef(null);
-  const abortRef = useRef(null);
+  const queryAbortRef = useRef(null);
+  const chatsAbortRef = useRef(null);
+  const msgsAbortRef = useRef(null);
+
+  function persistChatId(nextId) {
+    setChatId(nextId);
+    if (nextId) {
+      localStorage.setItem(ACTIVE_CHAT_STORAGE_KEY, nextId);
+    } else {
+      localStorage.removeItem(ACTIVE_CHAT_STORAGE_KEY);
+    }
+  }
+
+  async function fetchChats(silent = false) {
+    if (chatsAbortRef.current) chatsAbortRef.current.abort();
+    const controller = new AbortController();
+    chatsAbortRef.current = controller;
+
+    if (!silent) setLoadingChats(true);
+    setChatsError("");
+
+    try {
+      const items = await listChats(apiKey, controller.signal);
+      setChats(Array.isArray(items) ? items : []);
+    } catch (err) {
+      if (err.name === "AbortError") return;
+      if (err.isAuthError) {
+        onAuthError(err.message);
+        return;
+      }
+      setChatsError(err.message || "Could not load chat history.");
+    } finally {
+      setLoadingChats(false);
+    }
+  }
+
+  async function loadChatMessages(targetChatId) {
+    if (!targetChatId) return;
+    if (msgsAbortRef.current) msgsAbortRef.current.abort();
+    const controller = new AbortController();
+    msgsAbortRef.current = controller;
+
+    setLoadingMessages(true);
+    setError("");
+    setActiveCitation(null);
+
+    try {
+      const rows = await getChatMessages(apiKey, targetChatId, controller.signal);
+      const mapped = (Array.isArray(rows) ? rows : []).map((m) => ({
+        id: m.id,
+        role: m.role,
+        text: m.content ?? m.text ?? "",
+        citations: Array.isArray(m.citations) ? m.citations : [],
+      }));
+      setMessages(mapped);
+      persistChatId(targetChatId);
+    } catch (err) {
+      if (err.name === "AbortError") return;
+      if (err.isAuthError) {
+        onAuthError(err.message);
+        return;
+      }
+      if (err.status === 404) {
+        persistChatId(null);
+        setMessages([]);
+        return;
+      }
+      setError(err.message || "Could not load conversation messages.");
+    } finally {
+      setLoadingMessages(false);
+    }
+  }
+
+  useEffect(() => {
+    fetchChats();
+    const savedChatId = localStorage.getItem(ACTIVE_CHAT_STORAGE_KEY);
+    if (savedChatId) {
+      loadChatMessages(savedChatId);
+    }
+
+    return () => {
+      if (queryAbortRef.current) queryAbortRef.current.abort();
+      if (chatsAbortRef.current) chatsAbortRef.current.abort();
+      if (msgsAbortRef.current) msgsAbortRef.current.abort();
+    };
+  }, [apiKey]);
 
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, sending]);
 
-  useEffect(() => {
-    return () => {
-      if (abortRef.current) {
-        abortRef.current.abort();
+  function handleNewChat() {
+    if (msgsAbortRef.current) msgsAbortRef.current.abort();
+    persistChatId(null);
+    setMessages([]);
+    setActiveCitation(null);
+    setError("");
+    setConfirmDeleteChatId(null);
+  }
+
+  async function handleDeleteChat(targetId) {
+    setConfirmDeleteChatId(null);
+    try {
+      await deleteChat(apiKey, targetId);
+      if (chatId === targetId) {
+        persistChatId(null);
+        setMessages([]);
+        setActiveCitation(null);
       }
-    };
-  }, []);
+      await fetchChats(true);
+      onNotify("Conversation deleted.", "success");
+    } catch (err) {
+      if (err.isAuthError) {
+        onAuthError(err.message);
+        return;
+      }
+      onNotify(err.message || "Could not delete conversation.", "error");
+    }
+  }
 
   async function sendQuestion(rawText) {
     const query = rawText.trim();
     if (!query || sending || rateLimited) return;
 
-    if (abortRef.current) abortRef.current.abort();
+    if (queryAbortRef.current) queryAbortRef.current.abort();
     const controller = new AbortController();
-    abortRef.current = controller;
+    queryAbortRef.current = controller;
 
     const userMsg = {
       id: `user-${Date.now()}`,
@@ -123,15 +258,20 @@ export default function Chat({ apiKey, onAuthError, onNotify }) {
     setSending(true);
 
     try {
-      const data = await queryChat(apiKey, query, controller.signal);
+      const data = await queryChat(apiKey, query, chatId, controller.signal);
+      if (data?.chat_id) {
+        persistChatId(data.chat_id);
+      }
       const assistantMsg = {
         id: `assistant-${Date.now()}`,
         role: "assistant",
         text: data.answer || "No answer returned.",
         citations: Array.isArray(data.citations) ? data.citations : [],
+        source: data.source || "context",
       };
       setMessages((prev) => [...prev, assistantMsg]);
       setQueriesThisSession((c) => c + 1);
+      fetchChats(true);
     } catch (err) {
       if (err.name === "AbortError") return;
       if (err.isAuthError) {
@@ -161,9 +301,114 @@ export default function Chat({ apiKey, onAuthError, onNotify }) {
       className={`chat-layout ${activeCitation ? "has-drawer" : ""}`}
       aria-label="Document chat"
     >
+      {/* Left Conversations Sidebar */}
+      <aside className="clay-card chat-sidebar" aria-label="Chat history">
+        <div className="chat-sidebar-head">
+          <h2 className="h3-title">History</h2>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={handleNewChat}
+          >
+            + New chat
+          </button>
+        </div>
+
+        {chatsError && (
+          <div className="clay-alert clay-alert-card clay-alert--error" role="alert">
+            <span className="clay-alert-icon">!</span>
+            <span>{chatsError}</span>
+          </div>
+        )}
+
+        {loadingChats && chats.length === 0 ? (
+          <div className="chat-sidebar-empty">
+            <p className="caption">Loading conversations...</p>
+          </div>
+        ) : chats.length === 0 ? (
+          <div className="chat-sidebar-empty">
+            <div className="clay-sculpture" style={{ width: "62px", height: "62px", borderRadius: "20px" }} aria-hidden="true">
+              <div className="clay-sculpture-inner" style={{ width: "38px", height: "38px", borderRadius: "12px" }}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                </svg>
+              </div>
+            </div>
+            <div style={{ fontWeight: 600, fontSize: "13.5px" }}>No conversations yet</div>
+            <p className="caption">
+              Ask your first question to start a persistent chat thread.
+            </p>
+          </div>
+        ) : (
+          <div className="chat-list">
+            {chats.map((c) => {
+              const isActive = c.id === chatId;
+              return (
+                <div
+                  key={c.id}
+                  className={`chat-item ${isActive ? "is-active" : ""}`}
+                >
+                  <button
+                    type="button"
+                    className="chat-item-select"
+                    onClick={() => loadChatMessages(c.id)}
+                  >
+                    <span className="chat-item-title">
+                      {c.title || "Untitled conversation"}
+                    </span>
+                    <span className="chat-item-meta">
+                      <span className="mono tabular">{c.message_count ?? 0} msgs</span>
+                      <span>{formatChatTime(c.created_at)}</span>
+                    </span>
+                  </button>
+
+                  <div className="chat-item-actions">
+                    {confirmDeleteChatId === c.id ? (
+                      <div className="confirm-inline">
+                        <span>Delete?</span>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger-tint"
+                          onClick={() => handleDeleteChat(c.id)}
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => setConfirmDeleteChatId(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setConfirmDeleteChatId(c.id)}
+                        aria-label={`Delete conversation ${c.title || ""}`}
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </aside>
+
+      {/* Main Chat Transcript & Composer */}
       <div className="clay-card chat-main">
         <div className="chat-transcript" aria-live="polite">
-          {messages.length === 0 && !sending ? (
+          {loadingMessages ? (
+            <div className="empty-state">
+              <p className="caption" style={{ fontSize: "14px" }}>
+                Restoring conversation...
+              </p>
+            </div>
+          ) : messages.length === 0 && !sending ? (
             <div className="empty-state">
               <div className="clay-sculpture" aria-hidden="true">
                 <div className="clay-sculpture-inner">

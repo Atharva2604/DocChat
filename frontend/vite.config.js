@@ -25,6 +25,10 @@ export default defineConfig({
         target: BACKEND_HTTP,
         changeOrigin: true,
       },
+      "/chats": {
+        target: BACKEND_HTTP,
+        changeOrigin: true,
+      },
       "/health": {
         target: BACKEND_HTTP,
         changeOrigin: true,

@@ -1,6 +1,26 @@
+# ── web ────────────────────────────────────────────────
 fastapi
 uvicorn[standard]
+python-multipart          # required for UploadFile / File(...)
 pydantic-settings
+
+# ── database ───────────────────────────────────────────
+sqlalchemy
 psycopg2-binary
+alembic
+pgvector
+
+# ── queue + cache ──────────────────────────────────────
+arq
 redis
+
+# ── AI ─────────────────────────────────────────────────
+sentence-transformers
+openai                    # used against Groq's OpenAI-compatible endpoint
+
+# ── misc ───────────────────────────────────────────────
 python-dotenv
+
+# ── tests ──────────────────────────────────────────────
+pytest
+httpx                     # FastAPI TestClient transport
