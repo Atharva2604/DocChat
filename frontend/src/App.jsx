@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
-import { getWhoami } from "./api.js";
-import Setup from "./components/Setup.jsx";
+import {
+  API_KEY_STORAGE_KEY,
+  TOKEN_STORAGE_KEY,
+  USER_STORAGE_KEY,
+  getAuthMe,
+} from "./api.js";
+import Auth from "./components/Auth.jsx";
 import Documents from "./components/Documents.jsx";
 import Chat from "./components/Chat.jsx";
 import Toast from "./components/Toast.jsx";
-
-const STORAGE_KEY = "docchat_api_key";
-const STORAGE_TENANT = "docchat_tenant";
 
 function maskKey(key) {
   if (!key) return "";
@@ -14,17 +16,34 @@ function maskKey(key) {
   return `${key.slice(0, 8)}...${key.slice(-4)}`;
 }
 
+function readStoredUser() {
+  try {
+    const raw = localStorage.getItem(USER_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
-  const [apiKey, setApiKey] = useState(() => localStorage.getItem(STORAGE_KEY) || "");
-  const [tenant, setTenant] = useState(() => localStorage.getItem(STORAGE_TENANT) || "");
+  const [token, setToken] = useState(
+    () => localStorage.getItem(TOKEN_STORAGE_KEY) || ""
+  );
+  const [apiKey, setApiKey] = useState(
+    () => localStorage.getItem(API_KEY_STORAGE_KEY) || ""
+  );
+  const [user, setUser] = useState(() => readStoredUser());
   const [view, setView] = useState(() =>
-    localStorage.getItem(STORAGE_KEY) ? "documents" : "setup"
+    localStorage.getItem(TOKEN_STORAGE_KEY) || localStorage.getItem(API_KEY_STORAGE_KEY)
+      ? "documents"
+      : "auth"
   );
   const [authError, setAuthError] = useState("");
-  const [confirmReset, setConfirmReset] = useState(false);
   const [toasts, setToasts] = useState([]);
 
   const toastTimersRef = useRef({});
+
+  const isAuthenticated = Boolean(token || apiKey);
 
   function dismissToast(id) {
     if (toastTimersRef.current[id]) {
@@ -48,49 +67,64 @@ export default function App() {
     };
   }, []);
 
-  // Verify stored API key on initial mount if present
+  // Verify stored session on mount via GET /auth/me
   useEffect(() => {
-    if (!apiKey) return;
+    if (!token && !apiKey) return;
     const controller = new AbortController();
 
-    getWhoami(apiKey, controller.signal)
+    getAuthMe(token, apiKey, controller.signal)
       .then((data) => {
-        if (data?.tenant) {
-          setTenant(data.tenant);
-          localStorage.setItem(STORAGE_TENANT, data.tenant);
+        if (data && (data.email || data.tenant)) {
+          const nextUser = {
+            email: data.email || "",
+            tenant: data.tenant || "",
+          };
+          setUser(nextUser);
+          localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(nextUser));
         }
       })
       .catch((err) => {
         if (err.name === "AbortError") return;
         if (err.isAuthError) {
-          handleClearAuth(err.message);
+          handleClearAuth("Your session expired — please sign in again");
         }
       });
 
     return () => controller.abort();
-  }, [apiKey]);
+  }, [token, apiKey]);
 
-  function handleAuthenticated(newKey, tenantName) {
-    localStorage.setItem(STORAGE_KEY, newKey);
-    if (tenantName) {
-      localStorage.setItem(STORAGE_TENANT, tenantName);
+  function handleAuthenticated({ token: newToken, apiKey: newApiKey, user: newUser }) {
+    if (newToken) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, newToken);
     }
-    setApiKey(newKey);
-    setTenant(tenantName || "");
+    if (newApiKey) {
+      localStorage.setItem(API_KEY_STORAGE_KEY, newApiKey);
+    } else {
+      localStorage.removeItem(API_KEY_STORAGE_KEY);
+    }
+    if (newUser) {
+      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(newUser));
+    }
+
+    setToken(newToken || "");
+    setApiKey(newApiKey || "");
+    setUser(newUser || null);
     setAuthError("");
-    setConfirmReset(false);
     setView("documents");
   }
 
   function handleClearAuth(reason = "") {
-    localStorage.removeItem(STORAGE_KEY);
-    localStorage.removeItem(STORAGE_TENANT);
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+    localStorage.removeItem(API_KEY_STORAGE_KEY);
+    localStorage.removeItem(USER_STORAGE_KEY);
     localStorage.removeItem("docchat_active_chat_id");
+    localStorage.removeItem("docchat_tenant");
+
+    setToken("");
     setApiKey("");
-    setTenant("");
-    setConfirmReset(false);
+    setUser(null);
     setAuthError(reason);
-    setView("setup");
+    setView("auth");
   }
 
   return (
@@ -109,12 +143,14 @@ export default function App() {
           <div>
             <span className="brand-name">DocChat</span>
             <span className="brand-sub">
-              {tenant ? `Workspace: ${tenant}` : "Document Intelligence"}
+              {user?.tenant && user?.email
+                ? `${user.tenant} · ${user.email}`
+                : user?.tenant || user?.email || "Document Intelligence"}
             </span>
           </div>
         </div>
 
-        {apiKey && (
+        {isAuthenticated && (
           <nav className="segmented-track" aria-label="Primary views">
             <div
               className="segmented-thumb"
@@ -140,47 +176,30 @@ export default function App() {
           </nav>
         )}
 
-        {apiKey && (
+        {isAuthenticated && (
           <div className="header-right">
-            <div className="key-pill">
-              <span className="key-dot" aria-hidden="true" />
-              <span className="mono">{maskKey(apiKey)}</span>
-              {confirmReset ? (
-                <>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-danger-tint"
-                    onClick={() => {
-                      handleClearAuth("");
-                      notify("API key cleared.", "success");
-                    }}
-                  >
-                    Confirm
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => setConfirmReset(false)}
-                  >
-                    Cancel
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setConfirmReset(true)}
-                >
-                  Reset
-                </button>
-              )}
-            </div>
+            {apiKey && (
+              <div className="key-pill" title="Stored workspace API key">
+                <span className="key-dot" aria-hidden="true" />
+                <span className="mono">{maskKey(apiKey)}</span>
+              </div>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                handleClearAuth("");
+                notify("Signed out.", "success");
+              }}
+            >
+              Sign out
+            </button>
           </div>
         )}
       </header>
 
-      {!apiKey || view === "setup" ? (
-        <Setup
+      {!isAuthenticated || view === "auth" ? (
+        <Auth
           initialError={authError}
           onAuthenticated={handleAuthenticated}
           onNotify={notify}

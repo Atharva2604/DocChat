@@ -19,8 +19,8 @@ class User (Base):
     __tablename__ = "users"
     id = mapped_column(String(36), primary_key=True , default = lambda :str(uuid.uuid4()))
     tenant_id = mapped_column(String(36),ForeignKey("tenants.id"),nullable = False , index = True)
-    email = mapped_column(String(50),unique= True, nullable = False)
-    password_hash = mapped_column(String(100) , nullable = False)
+    email = mapped_column(String(255),unique= True, nullable = False)
+    password_hash = mapped_column(String(255) , nullable = False)   # pbkdf2 needs 111+ chars
     created_at = mapped_column(DateTime, default=datetime.datetime.now(datetime.timezone.utc))
 
 class Documents(Base):

@@ -396,6 +396,44 @@ h4 {
   padding-left: 6px;
 }
 
+.field-error {
+  font-size: 12.5px;
+  color: #7c3535;
+  padding-left: 6px;
+}
+
+.strength-hint {
+  font-size: 12px;
+  padding-left: 6px;
+}
+
+.strength-muted {
+  color: var(--ink-soft);
+}
+
+.strength-error {
+  color: #7c3535;
+}
+
+.strength-warning {
+  color: #6b5816;
+}
+
+.strength-success {
+  color: #1f5c45;
+}
+
+.inline-link-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: #1f5c45;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .clay-input {
   width: 100%;
   border: 2px solid transparent;

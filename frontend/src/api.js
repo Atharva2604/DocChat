@@ -1,8 +1,12 @@
 // API and WebSocket client for DocChat.
-// Never logs API keys or leaks raw network errors to the UI.
+// Never logs tokens or API keys, and maps network/HTTP errors to friendly messages.
 
 const API_BASE = "http://localhost:8000";
 const WS_BASE = "ws://localhost:8000";
+
+export const TOKEN_STORAGE_KEY = "docchat_token";
+export const API_KEY_STORAGE_KEY = "docchat_api_key";
+export const USER_STORAGE_KEY = "docchat_user";
 
 export class ApiError extends Error {
   constructor(message, status = 0, detail = "") {
@@ -17,13 +21,16 @@ export class ApiError extends Error {
 
 function mapHttpError(status, detail) {
   if (status === 401) {
-    return "Your API key is invalid or expired. Please sign in again.";
+    return "Your session expired — please sign in again";
   }
   if (status === 403) {
     return "You do not have permission to access this resource.";
   }
   if (status === 404) {
     return "The requested item could not be found.";
+  }
+  if (status === 409) {
+    return detail || "Conflict with existing data.";
   }
   if (status === 413) {
     return "File exceeds the 10 MB maximum size limit.";
@@ -40,11 +47,32 @@ function mapHttpError(status, detail) {
   return detail || "Something went wrong. Please try again.";
 }
 
-async function request(path, { method = "GET", apiKey = "", body = null, isFormData = false, signal } = {}) {
+async function request(
+  path,
+  {
+    method = "GET",
+    token = "",
+    apiKey = "",
+    skipAuth = false,
+    body = null,
+    isFormData = false,
+    signal,
+  } = {}
+) {
   const headers = {};
-  if (apiKey) {
-    headers["X-API-Key"] = apiKey;
+
+  if (!skipAuth) {
+    const activeToken = token || localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+    const activeApiKey = apiKey || localStorage.getItem(API_KEY_STORAGE_KEY) || "";
+
+    if (activeToken) {
+      headers["Authorization"] = `Bearer ${activeToken}`;
+    }
+    if (activeApiKey) {
+      headers["X-API-Key"] = activeApiKey;
+    }
   }
+
   if (body && !isFormData) {
     headers["Content-Type"] = "application/json";
   }
@@ -61,7 +89,10 @@ async function request(path, { method = "GET", apiKey = "", body = null, isFormD
     if (err && err.name === "AbortError") {
       throw err;
     }
-    throw new ApiError("Unable to reach the DocChat server. Check that the backend is running.", 0);
+    throw new ApiError(
+      "Unable to reach the DocChat server. Check that the backend is running.",
+      0
+    );
   }
 
   let payload = null;
@@ -72,30 +103,49 @@ async function request(path, { method = "GET", apiKey = "", body = null, isFormD
   }
 
   if (!response.ok) {
-    const detail = payload && typeof payload.detail === "string" ? payload.detail : "";
+    const detail =
+      payload && typeof payload.detail === "string" ? payload.detail : "";
     throw new ApiError(mapHttpError(response.status, detail), response.status, detail);
   }
 
   return payload;
 }
 
-export async function signupTenant(name, signal) {
-  return request("/auth/signup", {
+export async function registerUser({ tenant_name, email, password }, signal) {
+  return request("/auth/register", {
     method: "POST",
-    body: { name },
+    skipAuth: true,
+    body: { tenant_name, email, password },
     signal,
   });
 }
 
-export async function getWhoami(apiKey, signal) {
-  return request("/whoami", {
+export async function loginUser({ email, password }, signal) {
+  try {
+    return await request("/auth/login", {
+      method: "POST",
+      skipAuth: true,
+      body: { email, password },
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      throw new ApiError("Invalid email or password", 401, err.detail);
+    }
+    throw err;
+  }
+}
+
+export async function getAuthMe(token = "", apiKey = "", signal) {
+  return request("/auth/me", {
     method: "GET",
+    token,
     apiKey,
     signal,
   });
 }
 
-export async function listDocuments(apiKey, signal) {
+export async function listDocuments(apiKey = "", signal) {
   return request("/documents", {
     method: "GET",
     apiKey,
@@ -103,7 +153,7 @@ export async function listDocuments(apiKey, signal) {
   });
 }
 
-export async function uploadDocuments(apiKey, files, signal) {
+export async function uploadDocuments(apiKey = "", files, signal) {
   const formData = new FormData();
   for (const file of files) {
     formData.append("files", file);
@@ -117,7 +167,7 @@ export async function uploadDocuments(apiKey, files, signal) {
   });
 }
 
-export async function deleteDocument(apiKey, documentId, signal) {
+export async function deleteDocument(apiKey = "", documentId, signal) {
   return request(`/documents/${encodeURIComponent(documentId)}`, {
     method: "DELETE",
     apiKey,
@@ -125,7 +175,7 @@ export async function deleteDocument(apiKey, documentId, signal) {
   });
 }
 
-export async function queryChat(apiKey, query, chatId = null, signal) {
+export async function queryChat(apiKey = "", query, chatId = null, signal) {
   return request("/chat/query", {
     method: "POST",
     apiKey,
@@ -134,7 +184,7 @@ export async function queryChat(apiKey, query, chatId = null, signal) {
   });
 }
 
-export async function listChats(apiKey, signal) {
+export async function listChats(apiKey = "", signal) {
   return request("/chats", {
     method: "GET",
     apiKey,
@@ -142,7 +192,7 @@ export async function listChats(apiKey, signal) {
   });
 }
 
-export async function getChatMessages(apiKey, chatId, signal) {
+export async function getChatMessages(apiKey = "", chatId, signal) {
   return request(`/chats/${encodeURIComponent(chatId)}/messages`, {
     method: "GET",
     apiKey,
@@ -150,7 +200,7 @@ export async function getChatMessages(apiKey, chatId, signal) {
   });
 }
 
-export async function deleteChat(apiKey, chatId, signal) {
+export async function deleteChat(apiKey = "", chatId, signal) {
   return request(`/chats/${encodeURIComponent(chatId)}`, {
     method: "DELETE",
     apiKey,
@@ -160,11 +210,19 @@ export async function deleteChat(apiKey, chatId, signal) {
 
 /**
  * Connect to live document processing WebSocket.
+ * Prefers ?token=<docchat_token> and falls back to ?api_key= if no token is present.
  * Returns a cleanup function that closes the socket.
  */
-export function connectDocumentSocket(documentId, apiKey, handlers = {}) {
+export function connectDocumentSocket(documentId, apiKey = "", handlers = {}) {
   const { onProgress, onReady, onFailed, onAuthError, onError } = handlers;
-  const url = `${WS_BASE}/ws/documents/${encodeURIComponent(documentId)}?api_key=${encodeURIComponent(apiKey)}`;
+  const activeToken = localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+  const activeApiKey = apiKey || localStorage.getItem(API_KEY_STORAGE_KEY) || "";
+
+  const queryParam = activeToken
+    ? `token=${encodeURIComponent(activeToken)}`
+    : `api_key=${encodeURIComponent(activeApiKey)}`;
+
+  const url = `${WS_BASE}/ws/documents/${encodeURIComponent(documentId)}?${queryParam}`;
 
   let socket;
   let terminalReceived = false;
@@ -224,7 +282,7 @@ export function connectDocumentSocket(documentId, apiKey, handlers = {}) {
     }
 
     if (event.code === 4401) {
-      if (onAuthError) onAuthError("Your API key is invalid or expired.");
+      if (onAuthError) onAuthError("Your session expired — please sign in again");
       return;
     }
 
@@ -238,8 +296,11 @@ export function connectDocumentSocket(documentId, apiKey, handlers = {}) {
       return;
     }
 
-    // If the socket closed cleanly without a terminal frame, the worker may have
-    // finished before the client connected — let the caller reconcile via list refresh.
+    if (event.code === 4500) {
+      if (onError) onError("Server error while tracking document progress.");
+      return;
+    }
+
     if (onError && !event.wasClean) {
       onError("Live progress connection closed unexpectedly.");
     }
@@ -247,7 +308,10 @@ export function connectDocumentSocket(documentId, apiKey, handlers = {}) {
 
   return () => {
     closedByCaller = true;
-    if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+    if (
+      socket &&
+      (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)
+    ) {
       socket.close(1000, "Component unmounted");
     }
   };

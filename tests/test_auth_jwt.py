@@ -48,6 +48,27 @@ def test_register_rejects_duplicate_email(client):
     assert r.status_code == 409
 
 
+# ── column sizing (regression: VARCHAR(100) truncated the PBKDF2 hash) ─────
+def test_password_hash_fits_the_column(client, db):
+    from app.models import User
+
+    register(client, password="a-very-long-passphrase-1234567890")
+    stored = db.query(User).first().password_hash
+
+    col_len = User.__table__.c.password_hash.type.length
+    assert col_len >= 255, "password_hash column too narrow for pbkdf2 output"
+    assert len(stored) <= col_len
+
+
+def test_long_email_fits_the_column(client, db):
+    from app.models import User
+
+    email = "very.long.subaddress.for.testing@some-long-company-domain.com"
+    r = register(client, email=email)
+    assert r.status_code == 200
+    assert len(email) <= User.__table__.c.email.type.length
+
+
 # ── login ───────────────────────────────────────────────────────────────────
 def test_login_with_correct_password(client):
     register(client, email="me@acme.com", password="password123")
