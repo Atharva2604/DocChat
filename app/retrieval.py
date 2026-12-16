@@ -1,10 +1,20 @@
 from sqlalchemy import text
-from sentence_transformers import SentenceTransformer
 
-embedder = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
+# Loaded on first use, not at import time — otherwise booting the API blocks
+# on a ~1 GB model download before uvicorn can even bind its port.
+_embedder = None
+
+
+def _get_embedder():
+    global _embedder
+    if _embedder is None:
+        from sentence_transformers import SentenceTransformer
+        _embedder = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
+    return _embedder
+
 
 def retrieve(db, tenant_id: str, query: str, top_k: int = 5) -> list[dict]:
-    query_vec = embedder.encode(query, normalize_embeddings=True).tolist()
+    query_vec = _get_embedder().encode(query, normalize_embeddings=True).tolist()
 
     vec_rows = db.execute(
         text("""
@@ -22,7 +32,8 @@ def retrieve(db, tenant_id: str, query: str, top_k: int = 5) -> list[dict]:
     kw_hits = keyword_search(db, tenant_id, query, top_k=20)
 
     return rrf_merge([vec_hits, kw_hits], top_k=top_k)
-    
+
+
 def keyword_search(db, tenant_id: str, query: str, top_k: int = 20) -> list[dict]:
     rows = db.execute(
         text("""

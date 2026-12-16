@@ -1,0 +1,19 @@
+# never bake secrets or local state into the image
+.env
+uploads/
+static/
+
+# python
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# frontend (rebuilt inside the image)
+frontend/node_modules/
+frontend/dist/
+
+# vcs / ci
+.git/
+.github/

@@ -1,0 +1,6 @@
+# Shell scripts must be LF — CRLF breaks `#!/bin/sh` inside containers
+*.sh text eol=lf
+Dockerfile text eol=lf
+
+# keep Windows from rewriting everything else
+* text=auto

@@ -1,3 +1,13 @@
+---
+title: DocChat
+emoji: 📄
+colorFrom: green
+colorTo: purple
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # DocChat
 
 **Multi-tenant AI document intelligence.** Upload your files, watch them get processed live, then ask questions in plain English and get answers **with citations back to the exact source text** — never a hallucination.

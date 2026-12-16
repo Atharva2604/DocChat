@@ -1,8 +1,12 @@
 // API and WebSocket client for DocChat.
 // Never logs tokens or API keys, and maps network/HTTP errors to friendly messages.
 
-const API_BASE = "http://localhost:8000";
-const WS_BASE = "ws://localhost:8000";
+// Same-origin by default (Vite proxies in dev, FastAPI serves the build in prod).
+// Set VITE_API_URL only if the API lives on a different origin.
+const API_BASE = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+const WS_BASE = API_BASE
+  ? API_BASE.replace(/^http/, "ws")
+  : `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}`;
 
 export const TOKEN_STORAGE_KEY = "docchat_token";
 export const API_KEY_STORAGE_KEY = "docchat_api_key";
