@@ -18,13 +18,16 @@ MAX_DOCS_PER_TENANT = 100       # total files per tenant
 MAX_SIZE = 10 * 1024 * 1024     # 10 mb per file
 ALLOWED_EXT = {"pdf", "docx", "txt"}
 
+# Same DSN the worker uses — localhost on your machine, rediss:// on Upstash.
+REDIS_DSN = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+
 _pool = None
 
 
 async def get_pool():
     global _pool
     if _pool is None:
-        _pool = await create_pool(RedisSettings())   # one connection, reused
+        _pool = await create_pool(RedisSettings.from_dsn(REDIS_DSN))   # reused
     return _pool
 
 

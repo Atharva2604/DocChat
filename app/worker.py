@@ -7,16 +7,19 @@ from app.parsing import parse_file
 from app.chunking import chunk_text
 
 import os
-import asyncio
 from dotenv import load_dotenv
 import redis.asyncio as aioredis
 
 load_dotenv()
 
+# Must come from the environment: localhost only works on your machine.
+# `rediss://` (Upstash, TLS) is parsed into ssl=True automatically.
+REDIS_DSN = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+
 
 async def startup(ctx):
     ctx["embedder"] = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
-    ctx["redis"] = aioredis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0"))
+    ctx["redis"] = aioredis.from_url(REDIS_DSN)
 
 
 async def shutdown(ctx):
@@ -37,7 +40,6 @@ async def process_document(ctx, document_id):
         doc.status = "processing"
         db.commit()
         await publish(ctx, document_id, "processing")
-        await asyncio.sleep(8)                      # TEMP test pause (delete later)
 
         try:
             await publish(ctx, document_id, "parsing")
@@ -77,5 +79,5 @@ class WorkerSettings:
     functions = [process_document]
     on_startup = startup
     on_shutdown = shutdown
-    redis_settings = RedisSettings()
+    redis_settings = RedisSettings.from_dsn(REDIS_DSN)
     max_tries = 3
