@@ -1,4 +1,4 @@
-from sentence_transformers import SentenceTransformer
+from fastembed import TextEmbedding
 from arq.connections import RedisSettings
 
 from app.db import SessionLocal
@@ -18,7 +18,7 @@ REDIS_DSN = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
 
 async def startup(ctx):
-    ctx["embedder"] = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
+    ctx["embedder"] = TextEmbedding(model_name="sentence-transformers/all-MiniLM-L6-v2", threads=2)
     ctx["redis"] = aioredis.from_url(REDIS_DSN)
 
 
@@ -50,7 +50,7 @@ async def process_document(ctx, document_id):
             pieces = chunk_text(text, size=800)
 
             await publish(ctx, document_id, f"embedding: 0/{len(pieces)}")
-            vectors = ctx["embedder"].encode(pieces, normalize_embeddings=True).tolist()
+            vectors = [v.tolist() for v in ctx["embedder"].embed(pieces)]
 
             for i, (piece, vec) in enumerate(zip(pieces, vectors)):
                 db.add(Chunks(

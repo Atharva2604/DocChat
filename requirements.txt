@@ -15,7 +15,7 @@ arq
 redis
 
 # ── AI ─────────────────────────────────────────────────
-sentence-transformers
+fastembed                 # ONNX embeddings + reranker — no torch, fits 512 MB free hosts
 openai                    # used against Groq's OpenAI-compatible endpoint
 
 # ── misc ───────────────────────────────────────────────

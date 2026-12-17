@@ -16,7 +16,8 @@ WORKDIR /app
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    HF_HOME=/app/.cache/huggingface
+    HF_HOME=/app/.cache/huggingface \
+    FASTEMBED_CACHE_PATH=/app/.cache/fastembed
 
 # libpq → psycopg2, curl → healthcheck, build-essential → compiled deps
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -26,6 +27,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # heavy layer first so it stays cached while app code changes
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+
+# bake the ONNX models into the image — the container never downloads at runtime
+RUN python -c "from fastembed import TextEmbedding; from fastembed.rerank.cross_encoder import TextCrossEncoder; TextEmbedding(model_name='sentence-transformers/all-MiniLM-L6-v2'); TextCrossEncoder(model_name='Xenova/ms-marco-MiniLM-L-6-v2')"
 
 COPY alembic.ini ./
 COPY alembic ./alembic

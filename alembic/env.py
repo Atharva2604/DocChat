@@ -8,6 +8,11 @@ import os
 import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# Local runs keep DATABASE_URL in .env; containers (Render) inject it as a real
+# env var and have no .env file — load_dotenv() is a harmless no-op there.
+from dotenv import load_dotenv
+load_dotenv()
+
 from app.models import Base   # doesn't exist yet — next step, for now comment this line out
 
 # this is the Alembic Config object, which provides

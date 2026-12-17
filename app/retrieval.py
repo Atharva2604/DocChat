@@ -1,20 +1,20 @@
 from sqlalchemy import text
 
 # Loaded on first use, not at import time — otherwise booting the API blocks
-# on a ~1 GB model download before uvicorn can even bind its port.
+# on model loading before uvicorn can even bind its port.
 _embedder = None
 
 
 def _get_embedder():
     global _embedder
     if _embedder is None:
-        from sentence_transformers import SentenceTransformer
-        _embedder = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
+        from fastembed import TextEmbedding
+        _embedder = TextEmbedding(model_name="sentence-transformers/all-MiniLM-L6-v2", threads=2)
     return _embedder
 
 
 def retrieve(db, tenant_id: str, query: str, top_k: int = 5) -> list[dict]:
-    query_vec = _get_embedder().encode(query, normalize_embeddings=True).tolist()
+    query_vec = list(_get_embedder().embed([query]))[0].tolist()
 
     vec_rows = db.execute(
         text("""
