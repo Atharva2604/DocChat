@@ -7,6 +7,7 @@ pydantic-settings
 # ── database ───────────────────────────────────────────
 sqlalchemy
 psycopg2-binary
+psycopg[binary]              # SQLAlchemy 2.1 resolves plain postgresql:// to psycopg3
 alembic
 pgvector
 
