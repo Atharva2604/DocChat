@@ -22,6 +22,8 @@ openai                    # used against Groq's OpenAI-compatible endpoint
 # ── misc ───────────────────────────────────────────────
 python-dotenv
 pyjwt                     # JWT login (email + password)
+python-docx               # .docx parsing (import name is `docx`)
+pypdf                     # .pdf parsing (import name is `pypdf`)
 
 # ── tests ──────────────────────────────────────────────
 pytest

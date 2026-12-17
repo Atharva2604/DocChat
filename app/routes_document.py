@@ -60,8 +60,15 @@ async def upload_files(
 
         payloads.append((name, ext, data))
 
-    # ── 3. total document cap ────────────────────────────────────────
-    used = db.query(Documents).filter(Documents.tenant_id == tenant.id).count()
+    # ── 3. total document cap (failed uploads don't consume slots) ──
+    used = (
+        db.query(Documents)
+        .filter(
+            Documents.tenant_id == tenant.id,
+            Documents.status != "failed",
+        )
+        .count()
+    )
     free = MAX_DOCS_PER_TENANT - used
     if free <= 0:
         raise HTTPException(
@@ -89,13 +96,27 @@ async def upload_files(
             .filter(Documents.tenant_id == tenant.id, Documents.sha256 == sha)
             .first()
         )
-        if dup:
+        if dup and dup.status != "failed":
             duplicates += 1
             results.append({
                 "file_name": name,
                 "document_id": str(dup.id),
                 "status": dup.status,
                 "warning": f"Duplicate content — already uploaded as '{dup.file_name}'",
+            })
+            continue
+
+        if dup:                      # failed duplicate → retry instead of blocking
+            dup.status = "pending"
+            dup.error = None
+            db.commit()
+            await pool.enqueue_job("process_document", str(dup.id))
+            uploaded += 1
+            results.append({
+                "file_name": name,
+                "document_id": str(dup.id),
+                "status": dup.status,
+                "warning": "Retrying previous failed upload",
             })
             continue
 
