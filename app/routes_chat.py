@@ -1,4 +1,5 @@
 import json
+import os
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -15,6 +16,11 @@ from app.quota import check_quota, record_usage
 
 router = APIRouter()
 
+# Free-tier memory guard: the reranker model costs ~100 MB RAM on top of the
+# search model. The Docker image sets RERANK_ENABLED=false (512 MB instances);
+# set it to true if your host has RAM to spare.
+RERANK_ENABLED = os.getenv("RERANK_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+
 
 class QueryIn(BaseModel):
     query: str
@@ -30,6 +36,18 @@ def _get_chat(db, chat_id: str, ctx: AuthContext) -> Chats:
     if ctx.user and chat.user_id and chat.user_id != ctx.user.id:
         raise HTTPException(status_code=404, detail="Chat not found")
     return chat
+
+
+def _as_citation_int(c) -> int | None:
+    """Groq sometimes returns citations as ints (1), sometimes as strings ("1", "[1]")."""
+    if isinstance(c, bool):
+        return None
+    if isinstance(c, int):
+        return c
+    if isinstance(c, str):
+        digits = "".join(ch for ch in c if ch.isdigit())
+        return int(digits) if digits else None
+    return None
 
 
 @router.post("/chat/query")
@@ -56,7 +74,12 @@ def chat_query(
     # ── answer ───────────────────────────────────────────────────────
     catalog = build_catalog(db, tenant.id)
     hits = retrieve(db, tenant.id, payload.query, top_k=20)
-    top = rerank(payload.query, hits, top_k=5) if hits else []
+    if not hits:
+        top = []
+    elif RERANK_ENABLED:
+        top = rerank(payload.query, hits, top_k=5)
+    else:
+        top = hits[:5]        # hits arrive already fused + sorted (RRF) — skip the model
     result = generate_answer(payload.query, top, catalog=catalog)
 
     answer = (result.get("answer") or "").strip()
@@ -67,8 +90,8 @@ def chat_query(
         if not answer or "not found" in answer.lower():
             answer = "Could not verify answer — try rephrasing."
     else:
-        valid = [c for c in result.get("citations", [])
-                 if isinstance(c, int) and 1 <= c <= len(top)]
+        valid = [n for n in (_as_citation_int(c) for c in result.get("citations", []))
+                 if n is not None and 1 <= n <= len(top)]
         if valid:
             citations = [
                 {"chunk_id": top[c - 1]["id"], "text": top[c - 1]["text"][:150]}
