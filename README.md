@@ -14,6 +14,9 @@ pinned: false
 
 Built with FastAPI + React, a hybrid RAG pipeline (pgvector + Postgres full-text search), and a background worker for document processing.
 
+
+Website Link - https://docchat-9hkw.onrender.com
+
 ---
 
 ## Table of contents
